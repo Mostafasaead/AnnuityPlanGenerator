@@ -1,74 +1,75 @@
 package com.annuity.generator.controller;
 
-import static org.mockito.ArgumentMatchers.anyObject;
-import static org.mockito.Mockito.doReturn;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
-import static org.springframework.test.web.servlet.result.MockMvcResultHandlers.print;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
-import java.nio.charset.Charset;
-import java.util.ArrayList;
-import java.util.Date;
-import java.util.List;
-
-import org.junit.Before;
-import org.junit.Test;
-import org.junit.runner.RunWith;
-import org.mockito.InjectMocks;
-import org.mockito.Mock;
-import org.mockito.MockitoAnnotations;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
+import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.http.MediaType;
-import org.springframework.test.context.junit4.SpringRunner;
 import org.springframework.test.web.servlet.MockMvc;
-import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
-import com.annuity.generator.dto.AnnuityPlan;
-import com.annuity.generator.dto.LoanDetails;
-import com.annuity.generator.service.AnnuityService;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.ObjectWriter;
+@SpringBootTest
+@AutoConfigureMockMvc
+class AnnuityControllerTest {
 
-@RunWith(SpringRunner.class)
-public class AnnuityControllerTest {
-	@InjectMocks
-	private AnnuityController annuityController;
-	@Mock
-	AnnuityService annuityService;
+	@Autowired
 	private MockMvc mockMvc;
-	public static final MediaType APPLICATION_JSON_UTF8 = new MediaType(MediaType.APPLICATION_JSON.getType(),
-			MediaType.APPLICATION_JSON.getSubtype(), Charset.forName("utf8"));
 
-	@Before
-	public void init() {
+	@Test
+	void generatesAnnuityPlan() throws Exception {
+		String requestJson = """
+				{
+					"loanAmount": "5000",
+					"nominalRate": "5.0",
+					"duration": 24,
+					"startDate": "2018-01-01T00:00:01Z"
+				}
+				""";
 
-		MockitoAnnotations.initMocks(this);
-		mockMvc = MockMvcBuilders.standaloneSetup(annuityController).build();
-
+		mockMvc.perform(post("/generate-plan")
+				.contentType(MediaType.APPLICATION_JSON)
+				.content(requestJson))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.length()").value(24))
+				.andExpect(jsonPath("$[0].borrowerPaymentAmount").value(219.36))
+				.andExpect(jsonPath("$[0].date").value("2018-01-01T00:00:01Z"))
+				.andExpect(jsonPath("$[0].initialOutstandingPrincipal").value(5000.00))
+				.andExpect(jsonPath("$[0].interest").value(20.83))
+				.andExpect(jsonPath("$[0].principal").value(198.53))
+				.andExpect(jsonPath("$[0].remainingOutstandingPrincipal").value(4801.47))
+				.andExpect(jsonPath("$[23].remainingOutstandingPrincipal").value(0.00));
 	}
 
 	@Test
-	public void generateAnnuityPlanControllerTest() throws Exception {
-		LoanDetails loanDetailsReq = new LoanDetails();
-		loanDetailsReq = createLoanDetails();
-		ObjectMapper mapper = new ObjectMapper();
-		ObjectWriter ow = mapper.writer().withDefaultPrettyPrinter();
-		String requestJson = ow.writeValueAsString(loanDetailsReq);
+	void returnsBadRequestForInvalidLoanDetails() throws Exception {
+		String requestJson = """
+				{
+					"loanAmount": "-100",
+					"nominalRate": "-1.0",
+					"duration": 0
+				}
+				""";
 
-		List<AnnuityPlan> response = new ArrayList<AnnuityPlan>();
-		response.add(new AnnuityPlan());
-
-		doReturn(response).when(annuityService).getAnnuityPlan(anyObject());
-
-		mockMvc.perform(post("/generate-plan").contentType(APPLICATION_JSON_UTF8).content(requestJson)).andDo(print())
-				.andExpect(status().isOk()).andReturn();
+		mockMvc.perform(post("/generate-plan")
+				.contentType(MediaType.APPLICATION_JSON)
+				.content(requestJson))
+				.andExpect(status().isBadRequest())
+				.andExpect(jsonPath("$.error").value("Validation failed"))
+				.andExpect(jsonPath("$.details.loanAmount").exists())
+				.andExpect(jsonPath("$.details.nominalRate").exists())
+				.andExpect(jsonPath("$.details.duration").exists())
+				.andExpect(jsonPath("$.details.startDate").exists());
 	}
 
-	public LoanDetails createLoanDetails() {
-		LoanDetails loanDetails = new LoanDetails();
-		loanDetails.setDuration(24);
-		loanDetails.setStartDate(new Date());
-		loanDetails.setNominalRate(5f);
-		loanDetails.setLoanAmount(5000d);
-		return loanDetails;
+	@Test
+	void returnsBadRequestForMalformedJson() throws Exception {
+		mockMvc.perform(post("/generate-plan")
+				.contentType(MediaType.APPLICATION_JSON)
+				.content("{not-valid-json"))
+				.andExpect(status().isBadRequest())
+				.andExpect(jsonPath("$.error").value("Invalid request body"));
 	}
 }

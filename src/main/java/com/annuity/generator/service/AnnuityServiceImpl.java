@@ -1,8 +1,12 @@
 package com.annuity.generator.service;
 
+import java.math.BigDecimal;
+import java.math.MathContext;
+import java.math.RoundingMode;
+import java.time.Instant;
+import java.time.ZoneOffset;
+import java.time.ZonedDateTime;
 import java.util.ArrayList;
-import java.util.Calendar;
-import java.util.Date;
 import java.util.List;
 
 import org.springframework.stereotype.Service;
@@ -12,53 +16,87 @@ import com.annuity.generator.dto.LoanDetails;
 
 @Service
 public class AnnuityServiceImpl implements AnnuityService {
-	private final static Integer YEAR_DAYS = 360;
-	private final static Integer MONTH_DAYS = 30;
+
+	private static final int SCALE = 2;
+	private static final RoundingMode ROUNDING = RoundingMode.HALF_UP;
+	private static final BigDecimal YEAR_DAYS = BigDecimal.valueOf(360);
+	private static final BigDecimal MONTH_DAYS = BigDecimal.valueOf(30);
+	private static final BigDecimal ONE_HUNDRED = BigDecimal.valueOf(100);
+	private static final BigDecimal MONTHS_IN_YEAR = BigDecimal.valueOf(12);
+	private static final BigDecimal ZERO = BigDecimal.ZERO.setScale(SCALE, ROUNDING);
 
 	@Override
 	public List<AnnuityPlan> getAnnuityPlan(LoanDetails loanDetails) {
-		/*
-		 * Convert interest rate into a decimal eg. 5% = 0.05
-		 */
-		double interestRate = loanDetails.getNominalRate() / 100.0;
-		double initialOutStandingAmount = loanDetails.getLoanAmount();
-		List<AnnuityPlan> annuityPlans = new ArrayList<AnnuityPlan>();
-		/*
-		 * Monthly interest rate is the yearly rate divided by 12
-		 */
-		double monthlyRate = interestRate / 12.0;
-		Calendar cal = Calendar.getInstance();
-		Date date = loanDetails.getStartDate();
-		cal.setTime(date);
-		while (initialOutStandingAmount > 0) {
-			Double monthlyIntrest = (initialOutStandingAmount * interestRate * MONTH_DAYS) / (YEAR_DAYS);
-			double annuity = (loanDetails.getLoanAmount() * monthlyRate)
-					/ (1 - Math.pow(1 + monthlyRate, -loanDetails.getDuration()));
-			if (monthlyIntrest > initialOutStandingAmount) {
-				monthlyIntrest = initialOutStandingAmount;
+		BigDecimal loanAmount = scale(loanDetails.getLoanAmount());
+		BigDecimal nominalRate = loanDetails.getNominalRate();
+		int duration = loanDetails.getDuration();
+		ZonedDateTime startDateTime = ZonedDateTime.ofInstant(loanDetails.getStartDate(), ZoneOffset.UTC);
+
+		BigDecimal annualRate = nominalRate.divide(ONE_HUNDRED, MathContext.DECIMAL128);
+		BigDecimal baseAnnuity = calculateAnnuity(loanAmount, annualRate, duration);
+
+		List<AnnuityPlan> schedule = new ArrayList<>(duration);
+		BigDecimal outstanding = loanAmount;
+
+		for (int month = 0; month < duration; month++) {
+			BigDecimal interest = calculateMonthlyInterest(outstanding, annualRate);
+			boolean isFinalInstallment = (month == duration - 1);
+
+			BigDecimal principal;
+			if (isFinalInstallment) {
+				principal = outstanding;
+			} else {
+				principal = baseAnnuity.subtract(interest);
+				if (principal.compareTo(BigDecimal.ZERO) < 0) {
+					principal = ZERO;
+				}
+				if (principal.compareTo(outstanding) > 0) {
+					principal = outstanding;
+				}
 			}
-			double principal = annuity - monthlyIntrest;
-			annuityPlans.add(createAnnuityPlan(initialOutStandingAmount, annuity, principal, monthlyIntrest, cal));
-			initialOutStandingAmount -= principal;
+
+			principal = scale(principal);
+			BigDecimal paymentAmount = scale(principal.add(interest));
+			BigDecimal remaining = scale(outstanding.subtract(principal));
+			Instant installmentDate = startDateTime.plusMonths(month).toInstant();
+
+			schedule.add(new AnnuityPlan(
+					paymentAmount,
+					installmentDate,
+					outstanding,
+					interest,
+					principal,
+					remaining));
+
+			outstanding = remaining;
 		}
 
-		return annuityPlans;
+		return schedule;
 	}
 
-	private AnnuityPlan createAnnuityPlan(Double initialOutStandingAmount, Double annuity, Double principal,
-			Double monthlyIntrest, Calendar cal) {
-
-		AnnuityPlan annuityPlan = new AnnuityPlan();
-		annuityPlan.setInitialOutstandingPrincipal(initialOutStandingAmount);
-		annuityPlan.setBorrowerPaymentAmount(annuity);
-		annuityPlan.setInterest(monthlyIntrest.floatValue());
-		annuityPlan.setPrincipal(principal);
-		annuityPlan.setDate(cal.getTime());
-		annuityPlan.setRemainingOutstandingPrincipal(
-				initialOutStandingAmount - principal < 0 ? 0 : initialOutStandingAmount - principal);
-		cal.add(Calendar.MONTH, 1);
-		return annuityPlan;
+	private BigDecimal calculateAnnuity(BigDecimal loanAmount, BigDecimal annualRate, int duration) {
+		if (annualRate.compareTo(BigDecimal.ZERO) == 0) {
+			return loanAmount.divide(BigDecimal.valueOf(duration), SCALE, ROUNDING);
+		}
+		BigDecimal monthlyRate = annualRate.divide(MONTHS_IN_YEAR, MathContext.DECIMAL128);
+		double r = monthlyRate.doubleValue();
+		double factor = 1.0 - Math.pow(1.0 + r, -duration);
+		BigDecimal annuity = loanAmount.multiply(monthlyRate)
+				.divide(BigDecimal.valueOf(factor), MathContext.DECIMAL128);
+		return scale(annuity);
 	}
 
-	
+	private BigDecimal calculateMonthlyInterest(BigDecimal outstandingPrincipal, BigDecimal annualRate) {
+		if (annualRate.compareTo(BigDecimal.ZERO) == 0) {
+			return ZERO;
+		}
+		return outstandingPrincipal
+				.multiply(annualRate)
+				.multiply(MONTH_DAYS)
+				.divide(YEAR_DAYS, SCALE, ROUNDING);
+	}
+
+	private BigDecimal scale(BigDecimal value) {
+		return value.setScale(SCALE, ROUNDING);
+	}
 }
